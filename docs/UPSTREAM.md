@@ -19,11 +19,11 @@ L'obiettivo è che ogni aggiornamento upstream si unisca senza conflitti. Per qu
 | `docs/DEPLOYMENT.md`, `docs/UPSTREAM.md`, `docs/DEPENDENCIES.md` | documentazione del fork |
 | `*_db_test.go` e altri file di test nuovi | test aggiunti dal fork |
 
-**File upstream modificati dal fork: nessuno.** Se diventa indispensabile toccarne uno, aggiungerlo alla tabella qui sotto con il motivo: sono i punti dove possono nascere conflitti.
+**File upstream modificati dal fork: solo quelli in tabella.** Se diventa indispensabile toccarne un altro, aggiungerlo alla tabella qui sotto con il motivo: sono i punti dove possono nascere conflitti.
 
 | File upstream | Modifica | Motivo |
 |---|---|---|
-| — | — | — |
+| `frontend/static/vendorr/highlightjs/atom-one-dark.css` | ripristinato | rimosso per errore in v2.97.1 (2a51a78f) ma ancora usato da `customcommands-public.html`; togliere la riga quando l'upstream lo sistema |
 
 Regole:
 

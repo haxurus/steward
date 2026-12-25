@@ -1,10 +1,14 @@
 package levels
 
 import (
+	"context"
 	_ "embed"
 	"net/http"
+	"slices"
 
+	"github.com/botlabs-gg/yagpdb/v2/common"
 	"github.com/botlabs-gg/yagpdb/v2/common/cplogs"
+	"github.com/botlabs-gg/yagpdb/v2/lib/dstate"
 	"github.com/botlabs-gg/yagpdb/v2/web"
 	"goji.io"
 	"goji.io/pat"
@@ -30,17 +34,6 @@ type Form struct {
 	Config `valid:"traverse"`
 }
 
-var _ web.SimpleConfigSaver = (*Form)(nil)
-
-func (f Form) Save(guildID int64) error {
-	conf := f.Config
-	return SaveConfig(guildID, &conf)
-}
-
-func (f Form) Name() string {
-	return "Levels"
-}
-
 func (p *Plugin) InitWeb() {
 	web.AddHTMLTemplate("custom/levels/assets/levels.html", settingsHTML)
 	web.AddHTMLTemplate("custom/levels/assets/levels_leaderboard.html", leaderboardHTML)
@@ -58,8 +51,9 @@ func (p *Plugin) InitWeb() {
 	getHandler := web.RenderHandler(handleGetSettings, "cp_custom_levels")
 	mux.Handle(pat.Get(""), getHandler)
 	mux.Handle(pat.Get("/"), getHandler)
-	mux.Handle(pat.Post(""), web.SimpleConfigSaverHandler(Form{}, getHandler, panelLogKeyUpdatedSettings))
-	mux.Handle(pat.Post("/"), web.SimpleConfigSaverHandler(Form{}, getHandler, panelLogKeyUpdatedSettings))
+	postHandler := web.ControllerPostHandler(handlePostSettings, getHandler, Form{})
+	mux.Handle(pat.Post(""), postHandler)
+	mux.Handle(pat.Post("/"), postHandler)
 
 	web.ServerPublicMux.Handle(pat.Get("/levels"), web.RenderHandler(handlePublicLeaderboard, "cp_custom_levels_leaderboard"))
 }
@@ -72,6 +66,38 @@ func handleGetSettings(w http.ResponseWriter, r *http.Request) interface{} {
 	tmpl["Levels"] = conf
 
 	return tmpl
+}
+
+func handlePostSettings(w http.ResponseWriter, r *http.Request) (web.TemplateData, error) {
+	ctx := r.Context()
+	activeGuild, tmpl := web.GetBaseCPContextData(ctx)
+	conf := ctx.Value(common.ContextKeyParsedForm).(*Form).Config
+
+	saved, err := LoadConfig(activeGuild.ID)
+	if err != nil {
+		return tmpl, err
+	}
+	if !canGrantRewards(ctx, activeGuild, saved.Rewards, conf.Rewards) {
+		return tmpl, web.NewPublicError("Puoi scegliere come premio solo ruoli sotto il tuo ruolo più alto")
+	}
+
+	if err := SaveConfig(activeGuild.ID, &conf); err != nil {
+		return tmpl, err
+	}
+	go cplogs.RetryAddEntry(web.NewLogEntryFromContext(ctx, panelLogKeyUpdatedSettings))
+	return tmpl, nil
+}
+
+// canGrantRewards applies the control panel rule for roles the bot hands out: editors
+// can only pick roles below their own. Rewards already saved are left alone. The
+// grantable:"true" tag does the same but does not reach structs inside a slice.
+func canGrantRewards(ctx context.Context, g *dstate.GuildSet, saved, rewards []Reward) bool {
+	for _, r := range rewards {
+		if r.Role != 0 && !slices.Contains(saved, r) && !web.EditorIsAboveRole(ctx, g, r.Role) {
+			return false
+		}
+	}
+	return true
 }
 
 // LeaderboardRow is one line of the public leaderboard.

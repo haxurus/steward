@@ -6,6 +6,7 @@
 # Attribution kept where the bot describes itself (MIT license of YAGPDB).
 s#The bot is run by Botlabs but is open source \(<https://github\.com/botlabs-gg/yagpdb>\), so if you know Go and want to make some contributions, feel free to make a PR\.#Steward is a private bot run by Haxurus, based on the open source @@UPSTREAM@@ by Botlabs (MIT license, <https://github.com/botlabs-gg/yagpdb>).#g
 s#YAGPDB is open source! The project is hosted on GitHub here: <a href="https://github\.com/botlabs-gg/yagpdb">botlabs-gg/yagpdb</a>\.#Steward is based on the open source project <a href="https://github.com/botlabs-gg/yagpdb">@@UPSTREAM@@</a> by Botlabs (MIT license).#g
+s#YAGPDB is open source on GitHub#Based on @@UPSTREAM@@, open source on GitHub#g
 
 # Tagline.
 s#YAGPDB - Yet Another General Purpose Discord Bot#Steward - Discord server management by Haxurus#g
