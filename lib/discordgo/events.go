@@ -256,6 +256,7 @@ func (m *MessageDelete) UnmarshalJSON(b []byte) error {
 // MessageReactionAdd is the data for a MessageReactionAdd event.
 type MessageReactionAdd struct {
 	*MessageReaction
+	Member *Member `json:"member,omitempty"`
 }
 
 // MessageReactionRemove is the data for a MessageReactionRemove event.
@@ -608,12 +609,49 @@ type GuildAppliedBoostUpdate struct{}
 type GuildPowerupEntitlementsCreate struct{}
 type GuildSoundboardSoundCreate struct{}
 type GuildSoundboardSoundDelete struct{}
+type GuildSoundboardSoundUpdate struct{}
 type GuildSoundboardSoundsUpdate struct{}
 type GuildJoinRequestCreate struct{}
 type GuildJoinRequestUpdate struct{}
 type GuildJoinRequestDelete struct{}
-type VoiceChannelStatusUpdate struct{}
-type VoiceChannelStartTimeStatusUpdate struct{}
+type SoundboardSounds struct{}
+type ChannelInfo struct{}
+type IntegrationCreate struct{}
+type IntegrationUpdate struct{}
+type IntegrationDelete struct{}
+type MessagePollVoteAdd struct{}
+type MessagePollVoteRemove struct{}
+type RateLimited struct{}
+type VoiceChannelStatusUpdate struct {
+	ID      int64 `json:"id,string"`
+	GuildID int64 `json:"guild_id,string"`
+	// Empty when the status was cleared
+	Status string `json:"status"`
+}
+
+func (e *VoiceChannelStatusUpdate) GetGuildID() int64 {
+	return e.GuildID
+}
+
+func (e *VoiceChannelStatusUpdate) GetChannelID() int64 {
+	return e.ID
+}
+
+type VoiceChannelStartTimeStatusUpdate struct {
+	ID      int64 `json:"id,string"`
+	GuildID int64 `json:"guild_id,string"`
+	// Unix timestamp in seconds of when the voice session started, zero when it ended
+	VoiceStartTime int64 `json:"voice_start_time"`
+}
+
+func (e *VoiceChannelStartTimeStatusUpdate) GetGuildID() int64 {
+	return e.GuildID
+}
+
+func (e *VoiceChannelStartTimeStatusUpdate) GetChannelID() int64 {
+	return e.ID
+}
+
 type VoiceChannelEffectSend struct{}
 type ChannelTopicUpdate struct{}
 type GiftCodeUpdate struct{}

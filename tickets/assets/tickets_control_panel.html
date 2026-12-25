@@ -102,7 +102,7 @@
                             {{checkbox "TicketsUseTXTTranscripts" "tickets-create-transcripts-checkbox2" `Create .txt transcripts when tickets close` .PluginSettings.TicketsUseTXTTranscripts}}
                             {{checkbox "DownloadAttachments" "tickets-download-att-checkbox2" `Download and archive attachments when closing the ticket` .PluginSettings.DownloadAttachments}}
                             <div class="form-group">
-                                <label>Opening message in new tickets</label>
+                                <label>New ticket message</label>
                                 {{template "codemirror_toggle"}}
                                 <textarea rows="5" class="form-control template-editor" name="TicketOpenMSG"
                                     placeholder="{{.DefaultTicketMessage}}">{{or .PluginSettings.TicketOpenMSG .DefaultTicketMessage}}</textarea>
@@ -114,6 +114,9 @@
                                 <p>Append any of the following buttons to the ticket opening message?</p>
                                 {{checkbox "AppendButtonsClose" "tickets-append-buttons-close-box" `Append a button to close the ticket` .PluginSettingsAppendButtons.Close}}
                                 {{checkbox "AppendButtonsCloseWithReason" "tickets-append-buttons-close-with-reason-box" `Append a button to close the ticket and provide a reason` .PluginSettingsAppendButtons.CloseWithReason}}
+                                <button class="btn btn-primary btn-sm mt-2" type="submit" data-template-test data-async-form-alertsonly
+                                    formaction="/manage/{{.ActiveGuild.ID}}/tickets/test">Send test</button>
+                                <p class="help-block">Runs the saved message with you as the ticket author and a sample reason. It's sent to the ticket status updates channel instead of opening a real ticket.</p>
                             </div>
                         </div>
                     </div>

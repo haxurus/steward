@@ -61,6 +61,12 @@ function navigate(url, method, data, updateHistory, maintainScroll, alertsOnly, 
 
 	console.log("Navigating to " + url);
 	var shownURL = url;
+	// The fragment never reaches the server, so the partial param has to go before it
+	var hashIndex = url.indexOf("#");
+	if (hashIndex !== -1) {
+		url = url.slice(0, hashIndex);
+	}
+	var shownPath = url;
 	// Add the partial param
 	var index = url.indexOf("?")
 	if (index !== -1) {
@@ -91,7 +97,7 @@ function navigate(url, method, data, updateHistory, maintainScroll, alertsOnly, 
 		if (updateHistory) {
 			window.history.pushState("", "", shownURL);
 		}
-		lastLoc = shownURL;
+		lastLoc = shownPath;
 		lastHash = window.location.hash;
 
 		if (alertsOnly) {
@@ -137,8 +143,10 @@ function navigate(url, method, data, updateHistory, maintainScroll, alertsOnly, 
 	}
 }
 
+var lastAlertsHadError = false;
 function showAlerts(alertsJson) {
 	var alerts = JSON.parse(alertsJson);
+	lastAlertsHadError = !!alerts && alerts.some(function (a) { return a.Style === "danger"; });
 	if (!alerts) return;
 
 	const stack_bar_top = { "dir1": "down", "dir2": "right", "push": "top", "spacing1": 0, "spacing2": 0 };
@@ -149,7 +157,8 @@ function showAlerts(alertsJson) {
 		var notice;
 		if (alert.Style === "success") {
 			notice = new PNotify({
-				title: alert.Message,
+				title: alert.MessageHTML || alert.Message,
+				title_escape: !alert.MessageHTML,
 				text: "(Click to dismiss)",
 				type: 'success',
 				addclass: 'stack-bar-top click-2-close',
@@ -163,7 +172,8 @@ function showAlerts(alertsJson) {
 			});
 		} else if (alert.Style === "danger") {
 			notice = new PNotify({
-				title: alert.Message,
+				title: alert.MessageHTML || alert.Message,
+				title_escape: !alert.MessageHTML,
 				text: "Read the docs and contact support if you don't know what went wrong.\n(Click to dismiss)",
 				type: 'error',
 				addclass: 'stack-bar-top click-2-close',
@@ -312,6 +322,14 @@ function initPlugins(partial) {
 	$(selectorPrefix + '[data-toggle="popover"]').popover()
 	$(selectorPrefix + '[data-toggle="tooltip"]').tooltip();
 
+	// On phones the tab row scrolls, so bring the active tab into view.
+	$(selectorPrefix + '.tabs .nav-tabs').each(function () {
+		var active = $(this).find('.nav-link.active')[0];
+		if (!active || this.scrollWidth <= this.clientWidth) return;
+		var row = this.getBoundingClientRect(), tab = active.getBoundingClientRect();
+		this.scrollLeft += (tab.left - row.left) - (row.width - tab.width) / 2;
+	});
+
 	$('.entry:not(:last-of-type) .btn-add')
 		.removeClass('btn-add').addClass('btn-remove')
 		.removeClass('btn-success').addClass('btn-danger')
@@ -324,6 +342,7 @@ function initPlugins(partial) {
 	yagInitMultiSelect(selectorPrefix)
 	yagInitAutosize(selectorPrefix);
 	yagInitUnsavedForms(selectorPrefix)
+	yagInitTestForms(selectorPrefix)
 
 	$(selectorPrefix + '.modal-basic').magnificPopup({
 		type: 'inline',
@@ -492,7 +511,12 @@ function formSubmissionEvents() {
 			action = window.location.pathname;
 		}
 
-		submitForm($(event.target), action, false);
+		var submitter = event.originalEvent && event.originalEvent.submitter;
+		// pressing enter submits as the first submit button, which may be a test button, but this is a save
+		if (submitter && $(submitter).attr("data-template-test") !== undefined) {
+			submitter = undefined;
+		}
+		submitForm($(event.target), action, false, submitter);
 	});
 
 	$(document).on("click", 'button', function (event) {
@@ -547,13 +571,56 @@ function formSubmissionEvents() {
 		}
 
 		event.preventDefault();
-		submitForm(parentForm, target.attr("formaction"), alertsOnly);
+		if (target.attr("data-template-test") !== undefined && hasUnsavedTestSettings(parentForm[0])) {
+			if (confirm("You have unsaved changes, save them and send the test?")) {
+				saveThenTest(parentForm, target.attr("formaction"), alertsOnly, target[0]);
+			}
+			return;
+		}
+		submitForm(parentForm, target.attr("formaction"), alertsOnly, target[0]);
 
 	});
 }
 
-function submitForm(form, url, alertsOnly) {
+// Test only fields like which feed to test with are marked data-test-option and don't count as settings
+function testSettingsSignature(form) {
+	return $(form.elements).not("[data-test-option]").serialize();
+}
+
+function yagInitTestForms(selectorPrefix) {
+	$(selectorPrefix + "[data-template-test]").each(function (i, button) {
+		if (button.form) button.form._yagTestBaseline = testSettingsSignature(button.form);
+	});
+}
+
+function hasUnsavedTestSettings(form) {
+	return form._yagTestBaseline !== undefined && testSettingsSignature(form) !== form._yagTestBaseline;
+}
+
+function saveThenTest(form, testURL, alertsOnly, button) {
+	var action = form.attr("action") || window.location.pathname;
+	lastAlertsHadError = false;
+	navigate(action, "POST", serializeForm(form), false, true, true, function (success) {
+		if (!success || lastAlertsHadError) return;
+		markFormClean(form[0]);
+		form[0]._yagTestBaseline = testSettingsSignature(form[0]);
+		submitForm(form, testURL, alertsOnly, button);
+	});
+}
+
+function submitForm(form, url, alertsOnly, button) {
 	var serialized = serializeForm(form);
+	lastAlertsHadError = false;
+	var saveFeedback = prepareSaveFeedback(form, button);
+
+	// a template test sends the editor's content without saving it, so the form stays unsaved
+	var isTest = button !== undefined && $(button).attr("data-template-test") !== undefined;
+	if (isTest) {
+		var entry = $(button).closest(".entry");
+		if (entry.length > 0) {
+			serialized += "&TestIndex=" + entry.parent().children(".entry").index(entry);
+		}
+	}
 
 	if (!alertsOnly) {
 		alertsOnly = form.attr("data-async-form-alertsonly") !== undefined;
@@ -569,14 +636,60 @@ function submitForm(form, url, alertsOnly) {
 		}
 	}
 
-	navigate(url, "POST", serialized, false, true, alertsOnly, function () {
-		markFormClean($(form)[0])
+	navigate(url, "POST", serialized, false, true, alertsOnly, function (success) {
+		if (!isTest) {
+			markFormClean($(form)[0])
+			if (success && !lastAlertsHadError) $(form)[0]._yagTestBaseline = testSettingsSignature($(form)[0]);
+		}
 		if (currentTab) {
 			$(".tabs a[href='" + currentTab + "']").tab("show");
 		}
+		if (saveFeedback) saveFeedback(success);
 	});
 
 	$.magnificPopup.close();
+}
+
+// The page is usually re-rendered after a save, so the clicked button is found again through its
+// form's action and hidden id fields, which identify a row on pages with one form per row.
+function formSignature(form) {
+	var ids = $(form).find("input[type=hidden], input.hidden").map(function () { return this.name + "=" + this.value; }).get();
+	return ($(form).attr("action") || "") + "|" + ids.join("&");
+}
+
+function prepareSaveFeedback(form, button) {
+	if (!button || $(button).hasClass("btn-danger")) return null;
+
+	var signature = formSignature(form);
+	var buttonIndex = $(form).find("button").index(button);
+	lastAlertsHadError = false;
+
+	return function (success) {
+		// Alerts in a re-rendered page are shown from a ready handler, which jQuery runs asynchronously.
+		setTimeout(function () {
+			var target = button;
+			if (!document.body.contains(target)) {
+				var matches = $("#main-content form").filter(function () { return formSignature(this) === signature; });
+				target = matches.length === 1 ? matches.find("button").get(buttonIndex) : null;
+			}
+			if (target) flashSaveResult(target, success && !lastAlertsHadError);
+		}, 50);
+	};
+}
+
+function flashSaveResult(button, ok) {
+	var $button = $(button);
+	if ($button.data("save-flash")) return;
+
+	var iconOnly = $button.text().trim() === "";
+	var original = $button.html();
+	var icon = ok ? "fa-check" : "fa-times";
+	var isTest = $button.attr("data-template-test") !== undefined;
+	var label = ok ? (isTest ? " Sent" : " Saved") : (isTest ? " Not sent" : " Not saved");
+	$button.data("save-flash", true).html('<i class="fas ' + icon + '"></i>' + (iconOnly ? "" : label));
+	setTimeout(function () {
+		$button.html(original).removeData("save-flash");
+	}, 1500);
 }
 
 function serializeForm(form) {

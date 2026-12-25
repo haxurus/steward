@@ -112,8 +112,8 @@ type Alert struct {
 	Style   string
 	Message string
 
-	// MessageHTML replaces Message on warning and info alerts, which are rendered on the page rather than as popups.
-	MessageHTML template.HTML `json:"-"`
+	// MessageHTML is trusted markup that replaces Message, never put user input in it unescaped.
+	MessageHTML template.HTML `json:",omitempty"`
 }
 
 const (
@@ -386,7 +386,7 @@ func GetIsReadOnly(ctx context.Context) bool {
 }
 
 // The permissions the bot is invited with everywhere on the site.
-const BotInvitePermissions = 1516122532343
+const BotInvitePermissions = 2534790912928247
 
 // BotInviteURL adds the bot to the server again, which also grants it any
 // permissions it was missing, without removing it first.

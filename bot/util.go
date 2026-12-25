@@ -34,6 +34,8 @@ func init() {
 
 		return false
 	}
+
+	discordgo.RoleMemberCountFetcher = RoleMemberCount
 }
 
 func ContextSession(ctx context.Context) *discordgo.Session {
@@ -120,6 +122,32 @@ func AdminOrPermMS(guildID int64, channelID int64, ms *dstate.MemberState, neede
 	}
 
 	return false, nil
+}
+
+// RoleMemberCount returns the number of members with the role, the counts of all roles in a guild are cached together for a minute
+func RoleMemberCount(guildID, roleID int64) (int, error) {
+	// discord leaves the everyone role out of the counts
+	if roleID == guildID {
+		gs := State.GetGuild(guildID)
+		if gs == nil {
+			return 0, ErrGuildNotFound
+		}
+
+		return int(gs.MemberCount), nil
+	}
+
+	key := "role_member_counts:" + discordgo.StrID(guildID)
+	if counts, ok := Cache.Get(key); ok {
+		return counts.(map[int64]int)[roleID], nil
+	}
+
+	counts, err := common.BotSession.GuildRoleMemberCounts(guildID)
+	if err != nil {
+		return 0, err
+	}
+
+	Cache.Set(key, counts, time.Minute)
+	return counts[roleID], nil
 }
 
 func SnowflakeToTime(i int64) time.Time {
@@ -328,15 +356,22 @@ func countComponents(components []discordgo.TopLevelComponent) int {
 	for _, component := range components {
 		total++
 
-		switch v := component.(type) {
+		switch v := derefComponent(component).(type) {
 		case discordgo.ActionsRow:
 			total += len(v.Components)
+			for _, inner := range v.Components {
+				total += overflowMenuItemCount(inner)
+			}
 		case discordgo.Container:
 			total += countComponents(v.Components)
+		case discordgo.Collapsible:
+			for _, item := range v.Items {
+				total += countComponents(item.Components)
+			}
 		case discordgo.Section:
 			total += len(v.Components)
 			if v.Accessory != nil {
-				total++
+				total += 1 + overflowMenuItemCount(v.Accessory)
 			}
 		}
 	}
@@ -344,19 +379,40 @@ func countComponents(components []discordgo.TopLevelComponent) int {
 	return total
 }
 
+func overflowMenuItemCount(component discordgo.MessageComponent) int {
+	menu, ok := derefComponent(component).(discordgo.OverflowMenu)
+	if !ok {
+		return 0
+	}
+
+	count := 0
+	for _, group := range menu.Groups {
+		count += len(group.Components)
+	}
+	return count
+}
+
+// derefComponent returns layout components and overflow menus by value. Templates build components
+// as pointers, everything else as values.
+func derefComponent(component discordgo.MessageComponent) discordgo.MessageComponent {
+	switch v := component.(type) {
+	case *discordgo.ActionsRow:
+		return *v
+	case *discordgo.Container:
+		return *v
+	case *discordgo.Section:
+		return *v
+	case *discordgo.Collapsible:
+		return *v
+	case *discordgo.OverflowMenu:
+		return *v
+	}
+	return component
+}
+
 func hasInteractiveComponents(components []discordgo.TopLevelComponent) bool {
 	for _, component := range components {
-		// Templates build components as pointers, everything else as values.
-		switch v := component.(type) {
-		case *discordgo.ActionsRow:
-			component = *v
-		case *discordgo.Container:
-			component = *v
-		case *discordgo.Section:
-			component = *v
-		}
-
-		switch v := component.(type) {
+		switch v := derefComponent(component).(type) {
 		case discordgo.ActionsRow:
 			for _, inner := range v.Components {
 				if !isLinkButton(inner) {
@@ -367,6 +423,13 @@ func hasInteractiveComponents(components []discordgo.TopLevelComponent) bool {
 		case discordgo.Container:
 			if hasInteractiveComponents(v.Components) {
 				return true
+			}
+
+		case discordgo.Collapsible:
+			for _, item := range v.Items {
+				if hasInteractiveComponents(item.Components) {
+					return true
+				}
 			}
 
 		case discordgo.Section:
@@ -388,7 +451,7 @@ func hasInteractiveComponents(components []discordgo.TopLevelComponent) bool {
 }
 
 // isLinkButton reports whether the component only opens a url, which needs no
-// server context and so is fine in a dm.
+// server context and so is fine in a dm. An overflow menu counts when all its items are links.
 func isLinkButton(component discordgo.MessageComponent) bool {
 	switch button := component.(type) {
 	case discordgo.Button:
@@ -397,7 +460,18 @@ func isLinkButton(component discordgo.MessageComponent) bool {
 		return button.Style == discordgo.LinkButton
 	}
 
-	return false
+	menu, ok := derefComponent(component).(discordgo.OverflowMenu)
+	if !ok {
+		return false
+	}
+	for _, group := range menu.Groups {
+		for _, item := range group.Components {
+			if item.Style != discordgo.MenuActionItemStyleLink {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func SendMessage(guildID int64, channelID int64, msg string) (permsOK bool, resp *discordgo.Message, err error) {
@@ -663,4 +737,9 @@ func IsNormalUserMessage(msg *discordgo.Message) bool {
 	default:
 		return false
 	}
+}
+
+func ChannelInGuild(guildID, channelID int64) bool {
+	gs := State.GetGuild(guildID)
+	return gs == nil || gs.GetChannelOrThread(channelID) != nil
 }

@@ -136,19 +136,70 @@ func SendAddedServerToSetup(inner http.Handler) http.Handler {
 	})
 }
 
+type selectableGuild struct {
+	*common.GuildWithConnected
+	InviteURL string
+}
+
 func HandleSelectServer(w http.ResponseWriter, r *http.Request) any {
+	ctx := r.Context()
+	_, tmpl := GetCreateTemplateData(ctx)
+
+	if posts := discordblog.GetNewestPosts(1); len(posts) > 0 {
+		tmpl["LatestPost"] = posts[0]
+	}
+
+	if ctx.Value(common.ContextKeyUser) == nil {
+		return tmpl
+	}
+
+	guilds, err := GetUserAccessibleGuilds(ctx, false)
+	if err != nil {
+		CtxLogger(ctx).WithError(err).Error("Failed retrieving the user's servers")
+		tmpl["GuildsFailed"] = true
+		return tmpl
+	}
+
+	redirect := url.QueryEscape(BaseURL() + "/manage")
+	var connected, invitable []*selectableGuild
+	for _, g := range guilds {
+		if g.Connected {
+			connected = append(connected, &selectableGuild{GuildWithConnected: g})
+			continue
+		}
+
+		invitable = append(invitable, &selectableGuild{
+			GuildWithConnected: g,
+			InviteURL:          BotInviteURL(g.ID) + "&response_type=code&redirect_uri=" + redirect,
+		})
+	}
+
+	tmpl["ConnectedGuilds"] = connected
+	tmpl["InvitableGuilds"] = invitable
+	return tmpl
+}
+
+const shownPatrons = 18
+
+func HandleNews(w http.ResponseWriter, r *http.Request) any {
 	_, tmpl := GetCreateTemplateData(r.Context())
 
 	if patreon.ActivePoller != nil {
-		patrons := patreon.ActivePoller.GetPatrons()
+		var patrons []*patreon.Patron
+		for _, p := range patreon.ActivePoller.GetPatrons() {
+			if p.AmountCents >= 1000 {
+				patrons = append(patrons, p)
+			}
+		}
+
 		if len(patrons) > 0 {
 			tmpl["patreonActive"] = true
-			tmpl["activePatrons"] = patrons
+			tmpl["MorePatrons"] = max(len(patrons)-shownPatrons, 0)
+			tmpl["activePatrons"] = patrons[:min(len(patrons), shownPatrons)]
 		}
 	}
 
-	posts := discordblog.GetNewestPosts(10)
-	tmpl["Posts"] = posts
+	tmpl["Posts"] = discordblog.GetNewestPosts(10)
 
 	return tmpl
 }
