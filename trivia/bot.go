@@ -4,17 +4,23 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/botlabs-gg/yagpdb/v2/bot"
 	"github.com/botlabs-gg/yagpdb/v2/bot/eventsystem"
+	"github.com/botlabs-gg/yagpdb/v2/commands"
 	"github.com/botlabs-gg/yagpdb/v2/common"
 	"github.com/botlabs-gg/yagpdb/v2/lib/discordgo"
 )
 
-var TriviaDuration = time.Second * 30
+const (
+	DefaultTriviaDuration = time.Second * 30
+	MinTriviaDuration     = time.Second * 5
+	MaxTriviaDuration     = time.Second * 120
+)
 
 func (p *Plugin) BotInit() {
 	eventsystem.AddHandlerAsyncLastLegacy(p, p.handleInteractionCreate, eventsystem.EventInteractionCreate)
@@ -50,6 +56,7 @@ type triviaSession struct {
 	SelectedOptions []*pickedOption
 	createdAt       time.Time
 	startedAt       time.Time
+	duration        time.Duration
 	ended           bool
 	optionEmojis    []string
 
@@ -58,18 +65,36 @@ type triviaSession struct {
 
 var ErrSessionInChannel = errors.New("a trivia session already exists in this channel")
 
-func (tm *triviaSessionManager) NewTrivia(guildID int64, channelID int64, difficulty string) error {
-	tm.mu.Lock()
-	defer tm.mu.Unlock()
+func (tm *triviaSessionManager) hasSessionIn(channelID int64) bool {
 	for _, v := range tm.sessions {
 		if v.ChannelID == channelID {
-			return ErrSessionInChannel
+			return true
 		}
 	}
+	return false
+}
 
+func (tm *triviaSessionManager) NewTrivia(guildID int64, channelID int64, difficulty string, duration time.Duration) error {
+	tm.mu.Lock()
+	busy := tm.hasSessionIn(channelID)
+	tm.mu.Unlock()
+	if busy {
+		return ErrSessionInChannel
+	}
+
+	// fetched without holding tm.mu, which every component interaction on this process also takes
 	triviaQuestions, err := FetchQuestions(1, difficulty)
 	if err != nil {
 		return err
+	}
+	if len(triviaQuestions) == 0 {
+		return commands.NewPublicError("Couldn't get a trivia question right now, try again in a bit")
+	}
+
+	tm.mu.Lock()
+	defer tm.mu.Unlock()
+	if tm.hasSessionIn(channelID) {
+		return ErrSessionInChannel
 	}
 
 	question := triviaQuestions[0]
@@ -88,6 +113,10 @@ func (tm *triviaSessionManager) NewTrivia(guildID int64, channelID int64, diffic
 		}
 	}
 
+	if len(question.Options) > len(optionEmojis) {
+		return commands.NewPublicError("Got a malformed trivia question, try again")
+	}
+
 	session := &triviaSession{
 		Manager:      tm,
 		createdAt:    time.Now(),
@@ -95,6 +124,7 @@ func (tm *triviaSessionManager) NewTrivia(guildID int64, channelID int64, diffic
 		ChannelID:    channelID,
 		Question:     question,
 		optionEmojis: optionEmojis,
+		duration:     duration,
 	}
 
 	tm.sessions = append(tm.sessions, session)
@@ -137,9 +167,17 @@ func (tm *triviaSessionManager) handleInteractionCreate(evt *eventsystem.EventDa
 }
 
 func (t *triviaSession) tickLoop() {
+	defer func() {
+		if r := recover(); r != nil {
+			logger.WithField("guild", t.GuildID).Warnf("trivia session panicked: %v\n%s", r, debug.Stack())
+			t.Manager.removeSession(t)
+		}
+	}()
+
 	for {
 		ended := t.tick()
-		if ended || time.Since(t.createdAt) > 1*time.Minute {
+		// the grace period only matters if a round never manages to end on its own
+		if ended || time.Since(t.createdAt) > t.duration+30*time.Second {
 			t.Manager.removeSession(t)
 			return
 		}
@@ -156,7 +194,7 @@ func (t *triviaSession) tick() (ended bool) {
 		t.updateMessage()
 	}
 
-	if time.Since(t.startedAt) > TriviaDuration {
+	if time.Since(t.startedAt) > t.duration {
 		t.ended = true
 		t.processScores()
 		t.updateMessage()
@@ -270,7 +308,7 @@ func (t *triviaSession) buildEmbed() *discordgo.MessageEmbed {
 	}
 
 	if !t.ended {
-		timeLeft := t.startedAt.Add(TriviaDuration)
+		timeLeft := t.startedAt.Add(t.duration)
 		embed.Fields = append(embed.Fields, &discordgo.MessageEmbedField{
 			Name:  "Timer",
 			Value: fmt.Sprintf("ends **<t:%d:R> \n**", timeLeft.Unix()),
@@ -340,7 +378,7 @@ func (t *triviaSession) handleInteractionAdd(evt *eventsystem.EventData) {
 	}
 
 	// Editing the embed can sometime get ratelimited
-	if t.ended || time.Since(t.startedAt) > TriviaDuration {
+	if t.ended || time.Since(t.startedAt) > t.duration {
 		response.Data.Content = "You're too slow, trivia has already ended."
 		err = evt.Session.CreateInteractionResponse(ic.ID, ic.Token, &response)
 		if err != nil {
@@ -368,6 +406,15 @@ func (t *triviaSession) handleInteractionAdd(evt *eventsystem.EventData) {
 			optionIndex = i
 			break
 		}
+	}
+
+	if optionIndex == -1 {
+		response.Data.Content = "That isn't one of the answers for this trivia."
+		err = evt.Session.CreateInteractionResponse(ic.ID, ic.Token, &response)
+		if err != nil {
+			logger.WithError(err).Error("Failed creating interaction response")
+		}
+		return
 	}
 
 	t.SelectedOptions = append(t.SelectedOptions, &pickedOption{

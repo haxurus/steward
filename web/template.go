@@ -7,6 +7,7 @@ import (
 	"html/template"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/botlabs-gg/yagpdb/v2/common"
@@ -14,6 +15,14 @@ import (
 	"github.com/botlabs-gg/yagpdb/v2/lib/discordgo"
 	"github.com/botlabs-gg/yagpdb/v2/lib/dstate"
 )
+
+var templateFuncSet = sync.OnceValue(func() map[string]bool {
+	set := make(map[string]bool)
+	for _, name := range templates.AllFuncNames() {
+		set[name] = true
+	}
+	return set
+})
 
 func prettyTime(t time.Time) string {
 	return t.Format(time.RFC822)
@@ -41,6 +50,7 @@ func mTemplate(name string, values ...any) (template.HTML, error) {
 var permsString = map[string]int64{
 	"ManageRoles":    discordgo.PermissionManageRoles,
 	"ManageMessages": discordgo.PermissionManageMessages,
+	"PinMessages":    discordgo.PermissionPinMessages,
 }
 
 func hasPerm(botPerms int64, checkPerm string) (bool, error) {

@@ -121,6 +121,8 @@ func (p *Plugin) InitWeb() {
 	subMux.Handle(pat.Post("/new_group"), web.ControllerPostHandler(HandleNewGroup, getIndexpPostHandler, FormGroup{}))
 	subMux.Handle(pat.Post("/update_group"), web.ControllerPostHandler(HandleUpdateGroup, getIndexpPostHandler, FormGroup{}))
 	subMux.Handle(pat.Post("/remove_group"), web.ControllerPostHandler(HandleRemoveGroup, getIndexpPostHandler, nil))
+
+	initRoleMenusWeb(subMux, getIndexpPostHandler)
 }
 
 func HandleGetIndex(w http.ResponseWriter, r *http.Request) (tmpl web.TemplateData, err error) {
@@ -170,6 +172,9 @@ func HandleGetGroup(groupID int64, w http.ResponseWriter, r *http.Request) (tmpl
 		sort.Slice(commands, RoleCommandsLessFunc(commands))
 
 		tmpl["Commands"] = commands
+		if err := setGroupRoleMenusData(r.Context(), g, tmpl, currentGroup, commands); err != nil {
+			return tmpl, err
+		}
 	} else {
 		// Fallback
 		return HandleGetIndex(w, r)
@@ -177,6 +182,8 @@ func HandleGetGroup(groupID int64, w http.ResponseWriter, r *http.Request) (tmpl
 
 	return tmpl, nil
 }
+
+const errRoleAboveEditor = "You can only make role commands for roles below your own highest role"
 
 func HandleNewCommand(w http.ResponseWriter, r *http.Request) (web.TemplateData, error) {
 	g, tmpl := web.GetBaseCPContextData(r.Context())
@@ -196,6 +203,11 @@ func HandleNewCommand(w http.ResponseWriter, r *http.Request) (web.TemplateData,
 		} else {
 			tmpl.AddAlerts(web.ErrorAlert(`Already a role command with that name in the "` + existing.R.RoleGroup.Name + `" group; delete it or use a different name`))
 		}
+		return tmpl, nil
+	}
+
+	if !web.EditorIsAboveRole(r.Context(), g, form.Role) {
+		tmpl.AddAlerts(web.ErrorAlert(errRoleAboveEditor))
 		return tmpl, nil
 	}
 
@@ -251,6 +263,10 @@ func HandleUpdateCommand(w http.ResponseWriter, r *http.Request) (tmpl web.Templ
 
 	if cmd.GuildID != g.ID {
 		return tmpl.AddAlerts(web.ErrorAlert("That's not your command")), nil
+	}
+
+	if formCmd.Role != cmd.Role && !web.EditorIsAboveRole(r.Context(), g, formCmd.Role) {
+		return tmpl.AddAlerts(web.ErrorAlert(errRoleAboveEditor)), nil
 	}
 
 	cmd.Name = formCmd.Name

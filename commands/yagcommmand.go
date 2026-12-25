@@ -226,7 +226,7 @@ func (yc *YAGCommand) Run(data *dcmd.Data) (any, error) {
 	triggerType := ""
 	switch data.TriggerType {
 	case dcmd.TriggerTypeSlashCommands:
-		rawCommand = yc.Name + " (slashcommand)"
+		rawCommand = slashCommandRawString(data.SlashCommandTriggerData.Interaction, yc.Name)
 		triggerType = "slashcommand"
 	default:
 		rawCommand = data.TraditionalTriggerData.Message.Content
@@ -242,7 +242,9 @@ func (yc *YAGCommand) Run(data *dcmd.Data) (any, error) {
 	}
 
 	cmdFullName := yc.Name
-	if len(data.ContainerChain) > 1 {
+	if canonical := yc.CanonicalName(); canonical != "" {
+		cmdFullName = canonical
+	} else if len(data.ContainerChain) > 1 {
 		lastContainer := data.ContainerChain[len(data.ContainerChain)-1]
 		cmdFullName = lastContainer.Names[0] + " " + cmdFullName
 	}
@@ -319,7 +321,7 @@ func (yc *YAGCommand) humanizeError(err error) string {
 			if t.Message.Message == "Unknown Message" {
 				return "The bot was not able to perform the action, Discord responded with: " + t.Message.Message + ". Please be sure you ran the command in the same channel as the message."
 			} else if t.Response != nil && t.Response.StatusCode == 403 {
-				return "The bot permissions has been incorrectly set up on this server for it to run this command: " + t.Message.Message
+				return "I am missing permissions to run this command, Discord responded with: " + t.Message.Message
 			}
 
 			return "The bot was not able to perform the action, discord responded with: " + t.Message.Message
@@ -439,25 +441,32 @@ type CanExecuteError struct {
 }
 
 // checks if the specified user can execute the command, and if so returns the settings for said command
-func (yc *YAGCommand) checkCanExecuteCommand(data *dcmd.Data) (canExecute bool, resp *CanExecuteError, settings *CommandSettings, err error) {
+// commandSettings resolves the guild overrides on their own, ahead of the rest
+// of the checks. A slash command has three seconds to be acknowledged, and
+// checkCanExecuteCommand can block well past that fetching the bot member, so
+// the interaction has to be deferred in between the two.
+func (yc *YAGCommand) commandSettings(data *dcmd.Data) (*CommandSettings, error) {
+	if data.GuildData == nil {
+		return &CommandSettings{Enabled: true}, nil
+	}
+
+	settings, err := yc.GetSettings(data.ContainerChain, data.GuildData.CS, data.GuildData.GS)
+	if err != nil {
+		return nil, errors.WithMessage(err, "cs.GetSettings")
+	}
+
+	return settings, nil
+}
+
+func (yc *YAGCommand) checkCanExecuteCommand(data *dcmd.Data, settings *CommandSettings) (canExecute bool, resp *CanExecuteError, err error) {
 	// Check guild specific settings if not triggered from a DM
 	if data.GuildData != nil {
 		guild := data.GuildData.GS
 
 		if data.TriggerType != dcmd.TriggerTypeSlashCommands {
 			if hasPerms, _ := bot.BotHasPermissionGS(guild, data.ChannelID, discordgo.PermissionViewChannel|discordgo.PermissionSendMessages); !hasPerms {
-				return false, nil, nil, nil
+				return false, nil, nil
 			}
-		}
-
-		settings, err = yc.GetSettings(data.ContainerChain, data.GuildData.CS, guild)
-		if err != nil {
-			resp = &CanExecuteError{
-				Type:    ReasonError,
-				Message: "Failed retrieving cs.settings",
-			}
-
-			return false, resp, settings, errors.WithMessage(err, "cs.GetSettings")
 		}
 
 		if !settings.Enabled {
@@ -466,30 +475,26 @@ func (yc *YAGCommand) checkCanExecuteCommand(data *dcmd.Data) (canExecute bool, 
 				Message: "Command is disabled in this channel by server admins",
 			}
 
-			return false, resp, settings, nil
+			return false, resp, nil
 		}
 
 		member := data.GuildData.MS
 		guildRoles := roleNames(guild)
 
 		if missingWhitelistErr := checkWhitelistRoles(guildRoles, settings.RequiredRoles, data); missingWhitelistErr != nil {
-			return false, missingWhitelistErr, settings, nil
+			return false, missingWhitelistErr, nil
 		}
 
 		if blacklistErr := checkBlacklistRoles(guildRoles, settings.IgnoreRoles, data); blacklistErr != nil {
-			return false, blacklistErr, settings, nil
+			return false, blacklistErr, nil
 		}
 
 		if userPermsErr := yc.checkRequiredMemberPerms(guild, member, data.ChannelID); userPermsErr != nil {
-			return false, userPermsErr, settings, nil
+			return false, userPermsErr, nil
 		}
 
-		if userPermsErr := yc.checkRequiredBotPerms(guild, data.ChannelID); userPermsErr != nil {
-			return false, userPermsErr, settings, nil
-		}
-	} else {
-		settings = &CommandSettings{
-			Enabled: true,
+		if userPermsErr := yc.checkRequiredBotPerms(guild, data); userPermsErr != nil {
+			return false, userPermsErr, nil
 		}
 	}
 
@@ -510,11 +515,11 @@ func (yc *YAGCommand) checkCanExecuteCommand(data *dcmd.Data) (canExecute bool, 
 			Type:    ReasonCooldown,
 			Message: "Command is on cooldown, try again in " + strconv.Itoa(cdLeft) + " seconds",
 		}
-		return false, resp, settings, nil
+		return false, resp, nil
 	}
 
 	// If we got here then we can execute the command
-	return true, nil, settings, nil
+	return true, nil, nil
 }
 
 func checkWhitelistRoles(guildRoles map[int64]string, whitelistRoles []int64, data *dcmd.Data) *CanExecuteError {
@@ -629,13 +634,13 @@ func (yc *YAGCommand) checkRequiredMemberPerms(gs *dstate.GuildSet, ms *dstate.M
 	}
 }
 
-func (yc *YAGCommand) checkRequiredBotPerms(gs *dstate.GuildSet, channelID int64) *CanExecuteError {
+func (yc *YAGCommand) checkRequiredBotPerms(gs *dstate.GuildSet, data *dcmd.Data) *CanExecuteError {
 	// This command has permission sets required, if the user has one of them then allow this command to be used
 	if len(yc.RequireBotPerms) < 1 {
 		return nil
 	}
 
-	perms, err := bot.BotPermissions(gs, channelID)
+	perms, err := botPermissionsIn(gs, data)
 	if err != nil {
 		return &CanExecuteError{
 			Type:    ReasonError,
@@ -671,8 +676,19 @@ OUTER:
 
 	return &CanExecuteError{
 		Type:    ReasonBotMissingPerms,
-		Message: "The bot needs at least one of the following permissions to run this command: " + strings.Join(humanizedPerms, " or "),
+		Message: "I am missing the following permissions in this channel to run this command: " + strings.Join(humanizedPerms, " or "),
 	}
+}
+
+// interactions carry the bot's permissions in the channel, which also covers channels the bot cannot view and are not in state
+func botPermissionsIn(gs *dstate.GuildSet, data *dcmd.Data) (int64, error) {
+	if data.TriggerType == dcmd.TriggerTypeSlashCommands {
+		if perms := data.SlashCommandTriggerData.Interaction.AppPermissions; perms != 0 {
+			return perms, nil
+		}
+	}
+
+	return bot.BotPermissions(gs, data.ChannelID)
 }
 
 func roleNames(gs *dstate.GuildSet) map[int64]string {
@@ -1072,6 +1088,10 @@ func removeRunningCommand(guildID, channelID, authorID int64, cmd *YAGCommand) {
 }
 
 func (yc *YAGCommand) FindNameFromContainerChain(cc []*dcmd.Container) string {
+	if canonical := yc.CanonicalName(); canonical != "" {
+		return canonical
+	}
+
 	name := ""
 	for _, v := range cc {
 		if len(v.Names) < 1 {

@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/botlabs-gg/yagpdb/v2/bot"
 	"github.com/botlabs-gg/yagpdb/v2/common"
@@ -71,6 +72,15 @@ func (c *Context) parseMessageInput(msg any) (*discordgo.MessageSend, error) {
 	return msgSend, nil
 }
 
+// describeInput formats a template value for an error message without expanding containers.
+func describeInput(v any) string {
+	switch v.(type) {
+	case string, int, int32, int64, uint, uint32, uint64, float32, float64, bool, nil:
+		return common.CutStringShort(fmt.Sprint(v), 100)
+	}
+	return fmt.Sprintf("%T", v)
+}
+
 func (c *Context) tmplSendDM(s ...any) (string, error) {
 	if len(s) < 1 || c.IncreaseCheckCallCounter("send_dm", 1) || c.IncreaseCheckGenericAPICall() || c.MS == nil || c.ExecutedFrom == ExecutedFromLeave {
 		return "", nil
@@ -86,6 +96,9 @@ func (c *Context) tmplSendDM(s ...any) (string, error) {
 	}
 
 	if msgSend.Content != "" && reflect.TypeOf(s[0]).Kind() != reflect.Pointer && reflect.TypeOf(s[0]).Kind() != reflect.Struct {
+		if exceedsSerializedSize(sizeModeFormat, maxOutputLength, s...) {
+			return "", errOutputTooBig
+		}
 		msgSend.Content = fmt.Sprint(s...)
 	}
 
@@ -260,7 +273,7 @@ func (c *Context) sendNestedTemplate(channel any, dm bool, name string, data ...
 	if len(data) > 1 {
 		dict, _ := Dictionary(data...)
 		c.Data["TemplateArgs"] = dict
-		if !c.checkSafeDictNoRecursion(dict, 0) {
+		if c.containsContextData(dict) {
 			return nil, errors.New("trying to pass the entire current context data in as templateargs, this is not needed, just use nil and access all other data normally")
 		}
 	} else if len(data) == 1 {
@@ -288,80 +301,47 @@ func (c *Context) sendNestedTemplate(channel any, dm bool, name string, data ...
 	return "", err
 }
 
-func (c *Context) checkSafeStringDictNoRecursion(d SDict, n int) bool {
-	if n > 1000 {
+// containsContextData reports whether v holds the context's own data map, visiting each container once.
+func (c *Context) containsContextData(v any) bool {
+	target := reflect.ValueOf(c.Data).Pointer()
+	seen := make(map[any]struct{})
+
+	var walk func(rv reflect.Value) bool
+	walk = func(rv reflect.Value) bool {
+		rv, _ = indirect(rv)
+		switch rv.Kind() {
+		case reflect.Map:
+			if rv.Pointer() == target {
+				return true
+			}
+			if _, ok := seen[rv.Pointer()]; ok || !canHoldContainer(rv.Type().Elem()) {
+				return false
+			}
+			seen[rv.Pointer()] = struct{}{}
+			it := rv.MapRange()
+			for it.Next() {
+				if walk(it.Value()) {
+					return true
+				}
+			}
+		case reflect.Slice:
+			if rv.Len() == 0 || !canHoldContainer(rv.Type().Elem()) {
+				return false
+			}
+			key := sliceIdentity{rv.Pointer(), rv.Len()}
+			if _, ok := seen[key]; ok {
+				return false
+			}
+			seen[key] = struct{}{}
+			for i := 0; i < rv.Len(); i++ {
+				if walk(rv.Index(i)) {
+					return true
+				}
+			}
+		}
 		return false
 	}
-
-	for _, v := range d {
-		if cast, ok := v.(Dict); ok {
-			if !c.checkSafeDictNoRecursion(cast, n+1) {
-				return false
-			}
-		}
-
-		if cast, ok := v.(*Dict); ok {
-			if !c.checkSafeDictNoRecursion(*cast, n+1) {
-				return false
-			}
-		}
-
-		if cast, ok := v.(SDict); ok {
-			if !c.checkSafeStringDictNoRecursion(cast, n+1) {
-				return false
-			}
-		}
-
-		if cast, ok := v.(*SDict); ok {
-			if !c.checkSafeStringDictNoRecursion(*cast, n+1) {
-				return false
-			}
-		}
-
-		if reflect.DeepEqual(v, c.Data) {
-			return false
-		}
-	}
-
-	return true
-}
-
-func (c *Context) checkSafeDictNoRecursion(d Dict, n int) bool {
-	if n > 1000 {
-		return false
-	}
-
-	for _, v := range d {
-		if cast, ok := v.(Dict); ok {
-			if !c.checkSafeDictNoRecursion(cast, n+1) {
-				return false
-			}
-		}
-
-		if cast, ok := v.(*Dict); ok {
-			if !c.checkSafeDictNoRecursion(*cast, n+1) {
-				return false
-			}
-		}
-
-		if cast, ok := v.(SDict); ok {
-			if !c.checkSafeStringDictNoRecursion(cast, n+1) {
-				return false
-			}
-		}
-
-		if cast, ok := v.(*SDict); ok {
-			if !c.checkSafeStringDictNoRecursion(*cast, n+1) {
-				return false
-			}
-		}
-
-		if reflect.DeepEqual(v, c.Data) {
-			return false
-		}
-	}
-
-	return true
+	return walk(reflect.ValueOf(v))
 }
 
 func (c *Context) tmplSendMessage(filterSpecialMentions bool, returnID bool) func(channel any, msg any) (any, error) {
@@ -374,10 +354,13 @@ func (c *Context) tmplSendMessage(filterSpecialMentions bool, returnID bool) fun
 		sendType := sendMessageGuildChannel
 		cid := c.ChannelArg(channel)
 		if cid == 0 {
-			return "", nil
+			return "", errors.New("unknown channel, or the bot cannot view it")
 		}
 
 		if cid != c.ChannelArgNoDM(channel) {
+			if c.IncreaseCheckCallCounter("send_dm", 1) {
+				return "", ErrTooManyCalls
+			}
 			sendType = sendMessageDM
 		}
 
@@ -466,103 +449,6 @@ func (c *Context) tmplEditMessage(filterSpecialMentions bool) func(channel any, 
 		}
 
 		_, err = common.BotSession.ChannelMessageEditComplex(msgEdit)
-		if err != nil {
-			return "", err
-		}
-
-		return "", nil
-	}
-}
-
-func (c *Context) tmplSendComponentsMessage(filterSpecialMentions bool, returnID bool) func(channel any, values ...any) (any, error) {
-
-	return func(channel any, values ...any) (any, error) {
-		if c.IncreaseCheckGenericAPICall() {
-			return nil, errors.New("too many calls")
-		}
-
-		cid := c.ChannelArg(channel)
-		if cid == 0 {
-			return nil, errors.New("invalid channel")
-		}
-
-		var m *discordgo.Message
-
-		var err error
-
-		if len(values) < 1 {
-			return nil, errors.New("no values passed")
-		}
-
-		compBuilder, err := CreateComponentBuilder(values...)
-		if err != nil {
-			return nil, err
-		}
-
-		msg, err := compBuilder.ToComplexMessage()
-		if err != nil {
-			return nil, err
-		}
-
-		if msg.Reference != nil {
-			msg.Reference.GuildID = c.GS.ID
-			msg.Reference.ChannelID = cid
-		}
-
-		var repliedUser bool
-		parseMentions := []discordgo.AllowedMentionType{discordgo.AllowedMentionTypeUsers}
-		if !filterSpecialMentions {
-			parseMentions = append(parseMentions, discordgo.AllowedMentionTypeRoles, discordgo.AllowedMentionTypeEveryone)
-			repliedUser = true
-			msg.AllowedMentions = discordgo.AllowedMentions{Parse: parseMentions, RepliedUser: repliedUser}
-		}
-
-		m, err = common.BotSession.ChannelMessageSendComplex(cid, msg)
-
-		if err == nil && returnID {
-			return m.ID, nil
-		}
-
-		return "", err
-	}
-}
-
-func (c *Context) tmplEditComponentsMessage(filterSpecialMentions bool) func(channel any, msgID any, values ...any) (any, error) {
-	return func(channel any, msgID any, values ...any) (any, error) {
-		if c.IncreaseCheckGenericAPICall() {
-			return "", ErrTooManyAPICalls
-		}
-
-		cid := c.ChannelArgNoDM(channel)
-		if cid == 0 {
-			return "", errors.New("unknown channel")
-		}
-
-		if len(values) < 1 {
-			return nil, errors.New("no values passed")
-		}
-
-		compBuilder, err := CreateComponentBuilder(values...)
-		if err != nil {
-			return nil, err
-		}
-
-		mID := ToInt64(msgID)
-		msg, err := compBuilder.ToComplexMessageEdit()
-		if err != nil {
-			return nil, err
-		}
-		msg.ID = mID
-		msg.Channel = cid
-		var repliedUser bool
-		parseMentions := []discordgo.AllowedMentionType{discordgo.AllowedMentionTypeUsers}
-		if !filterSpecialMentions {
-			parseMentions = append(parseMentions, discordgo.AllowedMentionTypeRoles, discordgo.AllowedMentionTypeEveryone)
-			repliedUser = true
-			msg.AllowedMentions = discordgo.AllowedMentions{Parse: parseMentions, RepliedUser: repliedUser}
-		}
-
-		_, err = common.BotSession.ChannelMessageEditComplex(msg)
 		if err != nil {
 			return "", err
 		}
@@ -1187,11 +1073,23 @@ func (c *Context) tmplThreadMemberAdd(threadID, memberID any) string {
 }
 
 func (c *Context) tmplLockThread(channel any) (string, error) {
-	return c.tmplCloseThread(channel, true)
+	return c.editThreadStatus(channel, true, false)
 }
 
 func (c *Context) tmplCloseThread(channel any, flags ...bool) (string, error) {
+	var lock bool
+	switch len(flags) {
+	case 0:
+	case 1:
+		lock = flags[0]
+	default:
+		return "", errors.New("too many flags")
+	}
 
+	return c.editThreadStatus(channel, lock, true)
+}
+
+func (c *Context) editThreadStatus(channel any, lock, archive bool) (string, error) {
 	if c.IncreaseCheckCallCounter("edit_thread", 10) {
 		return "", ErrTooManyCalls
 	}
@@ -1211,21 +1109,11 @@ func (c *Context) tmplCloseThread(channel any, flags ...bool) (string, error) {
 	}
 
 	edit := &discordgo.ChannelEdit{}
-	var lock bool
-	switch len(flags) {
-	case 0:
-		lock = false
-	case 1:
-		lock = flags[0]
-	default:
-		return "", errors.New("too many flags")
-	}
-
 	if lock {
 		edit.Locked = &lock
-	} else {
-		archived := true
-		edit.Archived = &archived
+	}
+	if archive {
+		edit.Archived = &archive
 	}
 
 	threadReturn, err := common.BotSession.ChannelEditComplex(cID, edit)
@@ -1894,11 +1782,15 @@ func (c *Context) compileRegex(r string) (*regexp.Regexp, error) {
 		return nil, ErrRegexCacheLimit
 	}
 
-	compiled, err := regexp.Compile(r)
+	compiled, size, err := common.CompileUserRegex(r, common.MaxTemplateRegexProgramSize)
 	if err != nil {
 		return nil, err
 	}
 
+	if c.regexProgramSize+size > common.MaxTemplateRegexTotalProgramSize {
+		return nil, fmt.Errorf("regexes in this command are too complex in total (compile to %d instructions, max %d)", c.regexProgramSize+size, common.MaxTemplateRegexTotalProgramSize)
+	}
+	c.regexProgramSize += size
 	c.RegexCache[r] = compiled
 
 	return compiled, nil
@@ -2004,6 +1896,33 @@ func (c *Context) tmplEditChannelName(channel any, newName string) (string, erro
 
 	_, err := common.BotSession.ChannelEdit(cID, newName)
 	return "", err
+}
+
+// tmplSetVoiceStatus sets the status shown under a voice channel, an empty status clears it
+func (c *Context) tmplSetVoiceStatus(channel any, status string) (string, error) {
+	if c.IncreaseCheckCallCounter("edit_channel", 10) {
+		return "", ErrTooManyCalls
+	}
+
+	cID := c.ChannelArgNoDMNoThread(channel)
+	if cID == 0 {
+		return "", errors.New("unknown channel")
+	}
+
+	cs := c.GS.GetChannel(cID)
+	if cs == nil || cs.Type != discordgo.ChannelTypeGuildVoice {
+		return "", errors.New("the channel is not a voice channel")
+	}
+
+	if utf8.RuneCountInString(status) > 500 {
+		return "", errors.New("voice channel status can be at most 500 characters")
+	}
+
+	if c.IncreaseCheckCallCounter("set_voice_status"+strconv.FormatInt(cID, 10), 1) {
+		return "", ErrTooManyCalls
+	}
+
+	return "", common.BotSession.ChannelVoiceStatusSet(cID, status)
 }
 
 func (c *Context) tmplEditChannelTopic(channel any, newTopic string) (string, error) {
@@ -2324,12 +2243,12 @@ func (c *Context) FindRole(role any, accept roleInputType) *discordgo.Role {
 			return c.findRoleByName(t)
 		}
 	case *discordgo.Role:
-		if (accept & acceptRoleObject) != 0 {
-			return t
+		if (accept&acceptRoleObject) != 0 && t != nil {
+			return c.GS.GetRole(t.ID)
 		}
 	case discordgo.Role:
 		if (accept & acceptRoleObject) != 0 {
-			return &t
+			return c.GS.GetRole(t.ID)
 		}
 	default:
 		if (accept & acceptRoleID) != 0 {
@@ -2430,7 +2349,7 @@ func (c *Context) targetHasRole(target any, roleInput any, accept roleInputType)
 
 	targetID := TargetUserID(target)
 	if targetID == 0 {
-		return false, fmt.Errorf("target %v not found", target)
+		return false, fmt.Errorf("target %s not found", describeInput(target))
 	}
 
 	ms, err := bot.GetMember(c.GS.ID, targetID)
@@ -2444,7 +2363,7 @@ func (c *Context) targetHasRole(target any, roleInput any, accept roleInputType)
 
 	role := c.FindRole(roleInput, accept)
 	if role == nil {
-		return false, fmt.Errorf("role %v not found", roleInput)
+		return false, fmt.Errorf("role %s not found", describeInput(roleInput))
 	}
 
 	return slices.Contains(ms.Member.Roles, role.ID), nil
@@ -2536,7 +2455,7 @@ func (c *Context) addRole(roleInput any, accept roleInputType, optionalArgs ...a
 
 	role := c.FindRole(roleInput, accept)
 	if role == nil {
-		return "", fmt.Errorf("role %v not found", roleInput)
+		return "", fmt.Errorf("role %s not found", describeInput(roleInput))
 	}
 
 	if delay > time.Second {
@@ -2639,7 +2558,7 @@ func (c *Context) removeRole(roleInput any, accept roleInputType, optionalArgs .
 
 	role := c.FindRole(roleInput, accept)
 	if role == nil {
-		return "", fmt.Errorf("role %v not found", roleInput)
+		return "", fmt.Errorf("role %s not found", describeInput(roleInput))
 	}
 
 	if delay > time.Second {

@@ -38,14 +38,14 @@
     <link href="https://fonts.googleapis.com/css?family=Open+Sans:300,400,600,700,800|Shadows+Into+Light" rel="stylesheet" type="text/css">
 
     <!-- Vendor CSS -->
-    <link rel="stylesheet" href="/static/vendorr/bootstrap/css/bootstrap.css" />
+    <link rel="stylesheet" href="/static/vendorr/bootstrap/css/bootstrap.min.css" />
     <link rel="stylesheet" href="/static/vendorr/animate/animate.css">
 
     <link rel="stylesheet" href="/static/vendorr/font-awesome/css/all.min.css" />
     <link rel="stylesheet" href="/static/vendorr/magnific-popup/magnific-popup.css" />
-    <link rel="stylesheet" href="/static/vendorr/bootstrap-datepicker/css/bootstrap-datepicker3.css" />
+    <link rel="stylesheet" href="/static/vendorr/bootstrap-datepicker/css/bootstrap-datepicker3.min.css" />
 
-    <link rel="stylesheet" href="/static/vendorr/select2/css/select2.css" />
+    <link rel="stylesheet" href="/static/vendorr/select2/css/select2.min.css" />
     <link rel="stylesheet" href="/static/vendorr/select2-bootstrap-theme/select2-bootstrap.min.css" />
     <link rel="stylesheet" href="/static/vendorr/bootstrap-multiselect/bootstrap-multiselect.css" />
     <link rel="stylesheet" href="/static/vendorr/pnotify/pnotify.custom.css" />
@@ -62,7 +62,7 @@
     <!-- Head Libs -->
     <script src="/static/vendorr/modernizr/modernizr.js"></script>
 
-    <script src="/static/vendorr/jquery/jquery.js"></script>
+    <script src="/static/vendorr/jquery/jquery.min.js"></script>
 
     {{if .ExtraHead}}
         {{.ExtraHead}}
@@ -124,7 +124,7 @@
     <script src="/static/vendorr/nanoscroller/nanoscroller.js"></script>
     <script src="/static/vendorr/magnific-popup/jquery.magnific-popup.js"></script>
     <script src="/static/vendorr/jquery-placeholder/jquery-placeholder.js"></script>
-    <script src="/static/vendorr/select2/js/select2.js"></script>
+    <script src="/static/vendorr/select2/js/select2.min.js"></script>
     <script src="/static/vendorr/bootstrap-multiselect/bootstrap-multiselect.js?4"></script>
     <script src="/static/vendorr/pnotify/pnotify.custom.js"></script>
 
@@ -162,8 +162,17 @@ $(function(){
     $.getJSON("https://srhpyqt94yxb.statuspage.io/api/v2/incidents/unresolved.json", function(data) {
         if (data.incidents) {
             data.incidents.forEach(function(incident) {
-                const incidentLink = `<a href="${incident.shortlink}" target="_blank">${incident.name}</a>`
-                addAlertHTML("warning", `Discord's ${incident.status} an incident: ${incidentLink}. Functionality may be limited.`);
+                // third party content, built as text rather than HTML
+                const link = $("<a/>").attr({ target: "_blank", rel: "noopener" }).text(incident.name);
+                if (/^https:\/\//.test(incident.shortlink)) link.attr("href", incident.shortlink);
+                const body = $("<span/>").append(
+                    document.createTextNode("Discord's " + incident.status + " an incident: "),
+                    link,
+                    document.createTextNode(". Functionality may be limited.")
+                );
+                $("<div/>").addClass("row").append(
+                    $("<div/>").addClass("col-lg-12").append($("<div/>").addClass("alert alert-warning").append(body))
+                ).appendTo("#alerts");
             })
         }
     });
@@ -249,8 +258,8 @@ For example, to mention a user, you would do <code><@{{"{{"}}.User.ID{{"}}"}}></
 <link rel="stylesheet" href="/static/vendorr/codemirror/theme/ayu-mirage.css">
 <script src="/static/vendorr/codemirror/lib/codemirror.js"></script>
 <script src="/static/vendorr/codemirror/addon/display/placeholder.js"></script>
-<script src="/static/vendorr/codemirror/mode/go/go.js"></script>
-<script src="/static/js/yagFuncs.js"></script>
+<script src="/static/js/codemirror_yagtemplate.js?{{.StartedAtUnix}}"></script>
+<script>var yagFuncs = {{templateFuncSet}};</script>
 <script src="/static/js/codemirror_setup.js?{{.StartedAtUnix}}"></script>
 <style>
     .CodeMirror {
@@ -267,9 +276,19 @@ For example, to mention a user, you would do <code><@{{"{{"}}.User.ID{{"}}"}}></
 
 {{/* Show/hide toggle for CodeMirror editors. Controls every .template-editor on the page. */}}
 {{define "codemirror_toggle"}}
-<span style="float: right">
-    <input type="checkbox" class="toggle-code-mirror" id="toggle-code-mirror" checked>
-    <label for="toggle-code-mirror" class="mb-0">Show CodeMirror Editor</label>
+<span class="d-inline-flex align-items-center" style="float: right" title="Show CodeMirror editor">
+    <input type="checkbox" class="tgl tgl-flat tgl-sm toggle-code-mirror" id="toggle-code-mirror" checked>
+    <label for="toggle-code-mirror" class="tgl-btn mb-0"></label>
+    <label for="toggle-code-mirror" class="mb-0 ml-2 small">Code editor</label>
+</span>
+{{end}}
+
+{{/* Show/hide toggle for the CodeMirror editors inside the closest element with data-cm-scope, called with that scope's name. */}}
+{{define "codemirror_toggle_for"}}
+<span class="d-inline-flex align-items-center" style="float: right" title="Show CodeMirror editor">
+    <input type="checkbox" class="tgl tgl-flat tgl-sm toggle-code-mirror" id="toggle-code-mirror-{{.}}" checked>
+    <label for="toggle-code-mirror-{{.}}" class="tgl-btn mb-0"></label>
+    <label for="toggle-code-mirror-{{.}}" class="mb-0 ml-2 small">Code editor</label>
 </span>
 {{end}}
 

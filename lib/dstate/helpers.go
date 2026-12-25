@@ -16,6 +16,7 @@ func GuildSetFromGuild(guild *discordgo.Guild) *GuildSet {
 	roles := make([]discordgo.Role, len(guild.Roles))
 	for i := range guild.Roles {
 		roles[i] = *guild.Roles[i]
+		roles[i].GuildID = guild.ID
 	}
 
 	emojis := make([]discordgo.Emoji, len(guild.Emojis))
@@ -225,6 +226,8 @@ func GuildStateFromDgo(guild *discordgo.Guild) *GuildState {
 		ExplicitContentFilter:       guild.ExplicitContentFilter,
 		Features:                    guild.Features,
 		MfaLevel:                    guild.MfaLevel,
+		NSFW:                        guild.NSFW,
+		NSFWLevel:                   guild.NSFWLevel,
 		WidgetEnabled:               guild.WidgetEnabled,
 		WidgetChannelID:             guild.WidgetChannelID,
 		SystemChannelID:             guild.SystemChannelID,

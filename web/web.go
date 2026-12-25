@@ -88,6 +88,7 @@ func init() {
 	Templates = template.New("")
 	Templates = Templates.Funcs(template.FuncMap{
 		"mTemplate":               mTemplate,
+		"templateFuncSet":         templateFuncSet,
 		"hasPerm":                 hasPerm,
 		"formatTime":              prettyTime,
 		"checkbox":                tmplCheckbox,
@@ -119,7 +120,7 @@ func loadTemplates() {
 
 	coreTemplates := []string{
 		"templates/index.html", "templates/cp_main.html",
-		"templates/cp_nav.html", "templates/cp_selectserver.html", "templates/cp_logs.html",
+		"templates/cp_nav.html", "templates/cp_selectserver.html", "templates/cp_news.html", "templates/cp_logs.html",
 		"templates/status.html", "templates/cp_server_home.html", "templates/cp_core_settings.html",
 	}
 
@@ -178,6 +179,7 @@ func Run() {
 	}
 
 	loadAd()
+	loadLandingComponentEmbed()
 
 	logger.Info("Running webservers")
 	runServers(mux)
@@ -219,14 +221,22 @@ func IsAcceptingRequests() bool {
 	return atomic.LoadInt32(acceptingRequests) != 0
 }
 
+const (
+	readHeaderTimeout = 10 * time.Second
+	// long enough to upload the largest allowed file on a slow connection
+	readTimeout = 2 * time.Minute
+)
+
 func runServers(mainMuxer *goji.Mux) {
 	if !https {
 		logger.Info("Starting yagpdb web server http:", ListenAddressHTTP)
 
 		server := &http.Server{
-			Addr:        ListenAddressHTTP,
-			Handler:     mainMuxer,
-			IdleTimeout: time.Minute,
+			Addr:              ListenAddressHTTP,
+			Handler:           mainMuxer,
+			IdleTimeout:       time.Minute,
+			ReadHeaderTimeout: readHeaderTimeout,
+			ReadTimeout:       readTimeout,
 		}
 
 		err := server.ListenAndServe()
@@ -248,9 +258,11 @@ func runServers(mainMuxer *goji.Mux) {
 		// launch the redir server
 		go func() {
 			unsafeHandler := &http.Server{
-				Addr:        ListenAddressHTTP,
-				Handler:     certManager.HTTPHandler(http.HandlerFunc(httpsRedirHandler)),
-				IdleTimeout: time.Minute,
+				Addr:              ListenAddressHTTP,
+				Handler:           certManager.HTTPHandler(http.HandlerFunc(httpsRedirHandler)),
+				IdleTimeout:       time.Minute,
+				ReadHeaderTimeout: readHeaderTimeout,
+				ReadTimeout:       readTimeout,
 			}
 
 			err := unsafeHandler.ListenAndServe()
@@ -260,9 +272,11 @@ func runServers(mainMuxer *goji.Mux) {
 		}()
 
 		tlsServer := &http.Server{
-			Addr:        ListenAddressHTTPS,
-			Handler:     mainMuxer,
-			IdleTimeout: time.Minute,
+			Addr:              ListenAddressHTTPS,
+			Handler:           mainMuxer,
+			IdleTimeout:       time.Minute,
+			ReadHeaderTimeout: readHeaderTimeout,
+			ReadTimeout:       readTimeout,
 			TLSConfig: &tls.Config{
 				GetCertificate: certManager.GetCertificate,
 			},
@@ -301,13 +315,16 @@ func setupRoutes() *goji.Mux {
 	RootMux.Handle(pat.Get("/api/:server"), ServerPublicAPIMux)
 	RootMux.Handle(pat.Get("/api/:server/*"), ServerPublicAPIMux)
 
-	ServerPublicAPIMux.Handle(pat.Get("/channelperms/:channel"), RequireActiveServer(APIHandler(HandleChannelPermissions)))
+	ServerPublicAPIMux.Handle(pat.Get("/channelperms/:channel"), RequireActiveServer(RequireServerAdminMiddleware(APIHandler(HandleChannelPermissions))))
 	ServerPublicAPIMux.Handle(pat.Get("/status.json"), RequireActiveServer(APIHandler(HandleGuildStatusJSON)))
 
 	// Server selection has its own handler
 	selectServerHandler := SendAddedServerToSetup(RenderHandler(HandleSelectServer, "cp_selectserver"))
 	RootMux.Handle(pat.Get("/manage"), selectServerHandler)
 	RootMux.Handle(pat.Get("/manage/"), selectServerHandler)
+	newsHandler := RenderHandler(HandleNews, "cp_news")
+	RootMux.Handle(pat.Get("/news"), newsHandler)
+	RootMux.Handle(pat.Get("/news/"), newsHandler)
 	RootMux.Handle(pat.Get("/status"), ControllerHandler(HandleStatusHTML, "cp_status"))
 	RootMux.Handle(pat.Get("/status/"), ControllerHandler(HandleStatusHTML, "cp_status"))
 	RootMux.Handle(pat.Get("/status.json"), APIHandler(HandleStatusJSON))
@@ -383,6 +400,7 @@ var StaticFilesFS fs.FS = frontend.StaticFiles
 func setupRootMux() {
 	mux := goji.NewMux()
 	RootMux = mux
+	mux.Use(LimitRequestBodyMW)
 
 	if !confDisableRequestLogging.GetBool() {
 		requestLogger := &lumberjack.Logger{
@@ -409,6 +427,7 @@ func setupRootMux() {
 
 	// General handlers
 	mux.Handle(pat.Get("/"), ControllerHandler(HandleLandingPage, "index"))
+	mux.HandleFunc(pat.Get("/component-embed.json"), HandleLandingComponentEmbed)
 	mux.HandleFunc(pat.Get("/login"), HandleLogin)
 	mux.HandleFunc(pat.Get("/confirm_login"), HandleConfirmLogin)
 	mux.HandleFunc(pat.Get("/logout"), HandleLogout)
@@ -460,8 +479,13 @@ type SidebarItem struct {
 	Icon            string
 	CustomIconImage string
 	New             bool
+	NewUntil        time.Time
 	External        bool
 	IsPremium       bool
+}
+
+func (s *SidebarItem) IsNew() bool {
+	return s.New || time.Now().Before(s.NewUntil)
 }
 
 var sideBarItems = make(map[string][]*SidebarItem)
